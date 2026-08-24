@@ -1,0 +1,217 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+--------------------------------------------------------------------------------
+-- CONFIGURATION
+--------------------------------------------------------------------------------
+local isAiming = false
+
+-- Aimbot & FOV Settings
+local AIM_SMOOTHNESS = 0.15 
+local FOV_RADIUS = 150 -- Default radius in pixels
+local MIN_FOV = 30     -- Minimum allowed radius
+local MAX_FOV = 800    -- Maximum allowed radius
+local FOV_STEP = 15    -- Pixels per scroll step
+
+-- Color Configurations
+local COLOR_DEFAULT = Color3.fromRGB(255, 255, 255) -- White when searching
+local COLOR_LOCKED = Color3.fromRGB(255, 0, 0)      -- Red when locked onto a target
+
+--------------------------------------------------------------------------------
+-- ESP SYSTEM (Highlights & Name Tags)
+--------------------------------------------------------------------------------
+local function createESP(player)
+	if player == LocalPlayer then return end
+	
+	local function onCharacterAdded(character)
+		-- Visual Highlight
+		local highlight = Instance.new("Highlight")
+		highlight.Name = "ESPHighlight"
+		highlight.Adornee = character
+		highlight.FillColor = Color3.fromRGB(255, 0, 0)
+		highlight.FillTransparency = 0.5
+		highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+		highlight.OutlineTransparency = 0
+		highlight.Parent = character
+
+		-- Name Tag Billboard
+		local head = character:WaitForChild("Head", 5)
+		if head then
+			local billboard = Instance.new("BillboardGui")
+			billboard.Name = "ESPNameTag"
+			billboard.Adornee = head
+			billboard.Size = UDim2.new(0, 100, 0, 30)
+			billboard.StudsOffset = Vector3.new(0, 2.5, 0)
+			billboard.AlwaysOnTop = true
+
+			local nameLabel = Instance.new("TextLabel")
+			nameLabel.Size = UDim2.new(1, 0, 1, 0)
+			nameLabel.BackgroundTransparency = 1
+			nameLabel.Text = player.Name
+			nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+			nameLabel.TextScaled = true
+			nameLabel.Font = Enum.Font.SourceSansBold
+			nameLabel.Parent = billboard
+
+			billboard.Parent = character
+		end
+	end
+
+	if player.Character then
+		onCharacterAdded(player.Character)
+	end
+	player.CharacterAdded:Connect(onCharacterAdded)
+end
+
+-- Initialize ESP for present and future players
+for _, player in ipairs(Players:GetPlayers()) do
+	createESP(player)
+end
+Players.PlayerAdded:Connect(createESP)
+
+--------------------------------------------------------------------------------
+-- DRAWING API OVERLAYS (FOV Circle, Tracer Line, Distance Text)
+--------------------------------------------------------------------------------
+-- FOV Circle
+local fovCircle = Drawing.new("Circle")
+fovCircle.Visible = true
+fovCircle.Thickness = 1.5
+fovCircle.Color = COLOR_DEFAULT
+fovCircle.Transparency = 0.7
+fovCircle.Filled = false
+fovCircle.NumSides = 64
+fovCircle.Radius = FOV_RADIUS
+
+-- Tracer Line
+local tracerLine = Drawing.new("Line")
+tracerLine.Visible = false
+tracerLine.Thickness = 1.5
+tracerLine.Color = COLOR_LOCKED
+tracerLine.Transparency = 0.8
+
+-- Distance Text
+local distanceText = Drawing.new("Text")
+distanceText.Visible = false
+distanceText.Size = 16
+distanceText.Center = true
+distanceText.Outline = true
+distanceText.OutlineColor = Color3.fromRGB(0, 0, 0)
+distanceText.Color = Color3.fromRGB(255, 255, 255)
+distanceText.Font = 2
+
+--------------------------------------------------------------------------------
+-- AIMBOT HELPER FUNCTIONS & CONTROLS
+--------------------------------------------------------------------------------
+-- Find closest player body within FOV radius
+local function getClosestPlayerBody()
+	local closestBodyPart = nil
+	local shortestDistance = math.huge
+	local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer and player.Character then
+			local bodyPart = player.Character:FindFirstChild("HumanoidRootPart") 
+				or player.Character:FindFirstChild("UpperTorso") 
+				or player.Character:FindFirstChild("Torso")
+
+			if bodyPart then
+				local screenPosition, onScreen = Camera:WorldToViewportPoint(bodyPart.Position)
+
+				if onScreen then
+					local targetScreenPos = Vector2.new(screenPosition.X, screenPosition.Y)
+					local distanceToCenter = (targetScreenPos - screenCenter).Magnitude
+
+					if distanceToCenter <= FOV_RADIUS and distanceToCenter < shortestDistance then
+						shortestDistance = distanceToCenter
+						closestBodyPart = bodyPart
+					end
+				end
+			end
+		end
+	end
+
+	return closestBodyPart
+end
+
+-- Input Listeners (Right Click to Lock, Mouse Wheel for FOV Size)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		isAiming = true
+	end
+
+	if input.UserInputType == Enum.UserInputType.MouseWheel then
+		if input.Position.Z > 0 then
+			FOV_RADIUS = math.clamp(FOV_RADIUS + FOV_STEP, MIN_FOV, MAX_FOV)
+		elseif input.Position.Z < 0 then
+			FOV_RADIUS = math.clamp(FOV_RADIUS - FOV_STEP, MIN_FOV, MAX_FOV)
+		end
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		isAiming = false
+		fovCircle.Color = COLOR_DEFAULT
+		tracerLine.Visible = false
+		distanceText.Visible = false
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- MAIN RENDER LOOP
+--------------------------------------------------------------------------------
+RunService.RenderStepped:Connect(function()
+	-- Keep FOV circle centered
+	local viewportSize = Camera.ViewportSize
+	local screenCenter = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
+	fovCircle.Position = screenCenter
+	fovCircle.Radius = FOV_RADIUS
+
+	if isAiming then
+		local targetBody = getClosestPlayerBody()
+		if targetBody and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+			fovCircle.Color = COLOR_LOCKED
+			
+			-- Calculate stud distance
+			local myPosition = LocalPlayer.Character.HumanoidRootPart.Position
+			local studDistance = math.floor((targetBody.Position - myPosition).Magnitude)
+
+			-- Calculate screen space points
+			local screenPosition, onScreen = Camera:WorldToViewportPoint(targetBody.Position)
+			if onScreen then
+				local targetScreenVector = Vector2.new(screenPosition.X, screenPosition.Y)
+
+				-- Render Tracer
+				tracerLine.From = screenCenter
+				tracerLine.To = targetScreenVector
+				tracerLine.Visible = true
+
+				-- Render Distance Text
+				distanceText.Text = string.format("%d studs", studDistance)
+				distanceText.Position = targetScreenVector + Vector2.new(0, 15)
+				distanceText.Visible = true
+			else
+				tracerLine.Visible = false
+				distanceText.Visible = false
+			end
+
+			-- Smooth Camera Lock
+			local targetCFrame = CFrame.new(Camera.CFrame.Position, targetBody.Position)
+			Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, AIM_SMOOTHNESS)
+		else
+			fovCircle.Color = COLOR_DEFAULT
+			tracerLine.Visible = false
+			distanceText.Visible = false
+		end
+	else
+		fovCircle.Color = COLOR_DEFAULT
+		tracerLine.Visible = false
+		distanceText.Visible = false
+	end
+end)
